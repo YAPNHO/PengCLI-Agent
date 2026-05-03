@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit;
 
 public class GLMClient {
     private static final String API_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
-    private static final String MODEL = "glm-5.1";
+    private static final String MODEL = "glm-4.7";
     private final String apiKey;
     private final OkHttpClient httpClient;
 
@@ -35,16 +35,16 @@ public class GLMClient {
                 .build();
     }
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new ObjectMapper(); // 创建 JSON 映射器
 
-    public ChatResponse chat(List<Message> messages, List<com.hebut.tool.Tool> tools)
+       public ChatResponse chat(List<Message> messages, List<com.hebut.tool.Tool> tools)
             throws IOException {
         // 构建请求体
-        ObjectNode requestBody = mapper.createObjectNode();
+        ObjectNode requestBody = mapper.createObjectNode(); // 创建 JSON 对象
         requestBody.put("model", MODEL);
 
         // 添加消息历史
-        ArrayNode messagesArray = requestBody.putArray("messages");
+        ArrayNode messagesArray = requestBody.putArray("messages"); // 创建 JSON 数组
         for (Message msg : messages) {
             ObjectNode msgNode = messagesArray.addObject();
             msgNode.put("role", msg.role());
@@ -105,7 +105,7 @@ public class GLMClient {
             // 提取消息内容、工具调用等信息
             JsonNode choices = root.get("choices");
             if (choices == null || choices.isEmpty()) {
-                return new ChatResponse("", null);
+                return new ChatResponse("", null, null);
             }
 
             JsonNode messageNode = choices.get(0).get("message");
@@ -123,7 +123,16 @@ public class GLMClient {
                 }
             }
 
-            return new ChatResponse(content, toolCalls);
+            // 提取 Token 使用量
+            ChatResponse.TokenUsage usage = null;
+            if (root.has("usage")) {
+                JsonNode usageNode = root.get("usage");
+                int promptTokens = usageNode.path("prompt_tokens").asInt(0);
+                int completionTokens = usageNode.path("completion_tokens").asInt(0);
+                usage = new ChatResponse.TokenUsage(promptTokens, completionTokens);
+            }
+
+            return new ChatResponse(content, toolCalls, usage);
         }
     }
 }

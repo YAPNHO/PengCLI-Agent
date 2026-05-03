@@ -45,15 +45,30 @@ public class Agent {
         conversationHistory.add(Message.user(userInput));
 
         int iteration = 0;
+        int totalPromptTokens = 0;
+        int totalCompletionTokens = 0;
+        
         while (iteration < MAX_ITERATIONS) {
             iteration++;
 
             try {
+                // 显示思考中状态
+                System.out.print(" 思考中...");
+                
                 // 调用 LLM
                 ChatResponse response = llmClient.chat(
                         conversationHistory,
                         toolRegistry.getToolDefinitions()
                 );
+
+                // 清除思考中提示
+                System.out.println("\r\r");
+                
+                // 累加 Token 使用量
+                if (response.usage() != null) {
+                    totalPromptTokens += response.usage().promptTokens();
+                    totalCompletionTokens += response.usage().completionTokens();
+                }
 
                 // 如果有工具调用
                 if (response.hasToolCalls()) {
@@ -64,6 +79,10 @@ public class Agent {
 
                     // 执行每个工具调用
                     for (ToolCall toolCall : response.toolCalls()) {
+                        // 输出调用的具体工具和参数
+                        System.out.println("🔧 调用工具: " + toolCall.function().name());
+                        System.out.println("   参数: " + toolCall.function().arguments());
+                        
                         String result = toolRegistry.executeTool(
                                 toolCall.function().name(),
                                 toolCall.function().arguments()
@@ -81,6 +100,11 @@ public class Agent {
                     conversationHistory.add(
                             Message.assistant(response.content())
                     );
+                    
+                    // 显示最终 Token 总量
+                    System.out.println(" Token使用总量：输入=" + totalPromptTokens +
+                            ", 输出=" + totalCompletionTokens);
+                    
                     return response.content();
                 }
             } catch (IOException e) {

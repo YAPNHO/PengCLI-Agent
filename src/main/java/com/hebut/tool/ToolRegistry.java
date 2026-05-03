@@ -67,7 +67,14 @@ public class ToolRegistry {
                 args -> {
                     String command = args.get("command");
                     try {
-                        ProcessBuilder pb = new ProcessBuilder("bash", "-c", command);
+                        // Windows 使用 cmd.exe，Linux/Mac 使用 bash
+                        String os = System.getProperty("os.name").toLowerCase();
+                        ProcessBuilder pb;
+                        if (os.contains("win")) {
+                            pb = new ProcessBuilder("cmd.exe", "/c", command);
+                        } else {
+                            pb = new ProcessBuilder("bash", "-c", command);
+                        }
                         pb.redirectErrorStream(true);
                         Process process = pb.start();
 

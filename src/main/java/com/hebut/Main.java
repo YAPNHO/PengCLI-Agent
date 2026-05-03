@@ -1,6 +1,7 @@
 package com.hebut;
 
 import com.hebut.agent.Agent;
+import com.hebut.agent.PlanExecuteAgent;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -16,15 +17,16 @@ public class Main {
         String apiKey = loadApiKey();
         if (apiKey == null || apiKey.isEmpty()) {
             System.err.println("❌ 错误: 未找到 GLM_API_KEY");
-            System.exit(1);
+            System.exit(1); // 退出程序
         }
 
         // 创建 Agent
         Agent agent = new Agent(apiKey);
+        PlanExecuteAgent planAgent = new PlanExecuteAgent(apiKey);
 
         // 交互式循环
         Scanner scanner = new Scanner(System.in);
-        System.out.println("💡 提示: 输入 'clear' 清空历史, 'exit' 退出\n");
+        System.out.println("💡 提示: 输入 '/plan' 进入规划模式, 'clear' 清空历史, 'exit' 退出\n");
 
         while (true) {
             System.out.print("👤 你: ");
@@ -39,7 +41,20 @@ public class Main {
             }
 
             // 运行 Agent
-            String response = agent.run(input);
+            String response;
+            if (input.equalsIgnoreCase("/plan")) {
+                // 进入 Plan-and-Execute 模式
+                System.out.print("📋 请输入复杂任务描述: ");
+                String planInput = scanner.nextLine().trim();
+                if (!planInput.isEmpty()) {
+                    response = planAgent.run(planInput);
+                } else {
+                    response = "❌ 任务描述不能为空";
+                }
+            } else {
+                // 默认使用 ReAct 模式
+                response = agent.run(input);
+            }
             System.out.println("🤖 Agent: " + response + "\n");
     }
 }
