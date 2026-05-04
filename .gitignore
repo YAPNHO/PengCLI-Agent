@@ -39,3 +39,6 @@ build/
 
 ### Environment Variables ###
 .env
+
+### Memory Files ###
+.paicli/memory/long_term_memory.json

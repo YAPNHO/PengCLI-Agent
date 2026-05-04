@@ -4,6 +4,8 @@ import com.hebut.llm.ChatResponse;
 import com.hebut.llm.GLMClient;
 import com.hebut.llm.Message;
 import com.hebut.llm.ToolCall;
+import com.hebut.memory.MemoryEntry;
+import com.hebut.memory.MemoryManager;
 import com.hebut.plan.ExecutionPlan;
 import com.hebut.plan.Planner;
 import com.hebut.plan.Task;
@@ -33,26 +35,34 @@ public class PlanExecuteAgent {
     private final GLMClient llmClient;
     private final ToolRegistry toolRegistry;
     private final Planner planner;
-    private final Agent reactAgent;  // ReAct 模式的 Agent
+    private final Agent reactAgent;
+    private final MemoryManager memoryManager;
 
-    public PlanExecuteAgent(String apiKey) {
-        this.llmClient = new GLMClient(apiKey);
-        this.toolRegistry = new ToolRegistry();
-        this.planner = new Planner(llmClient);
-        this.reactAgent = new Agent(apiKey);
+    public PlanExecuteAgent(GLMClient llmClient) {
+        this(llmClient, null);
     }
 
-    public PlanExecuteAgent(GLMClient llmClient, ToolRegistry toolRegistry, Planner planner) {
+    public PlanExecuteAgent(GLMClient llmClient, MemoryManager memoryManager) {
         this.llmClient = llmClient;
-        this.toolRegistry = toolRegistry;
-        this.planner = planner;
-        this.reactAgent = null;  // 外部构造时不提供 ReAct Agent
+        this.toolRegistry = new ToolRegistry();
+        this.planner = new Planner(llmClient);
+        this.memoryManager = memoryManager != null ? memoryManager : new MemoryManager(llmClient);
+        this.reactAgent = new Agent(llmClient, this.memoryManager);
+    }
+
+    public PlanExecuteAgent(String apiKey) {
+        this(new GLMClient(apiKey));
     }
 
     public String run(String userInput) {
-        // 启发式判断：简单任务用 ReAct，复杂任务用 Plan-and-Execute
+        // 1. 存入短期记忆（自动检查压缩）
+        memoryManager.addUserMessage(userInput);
+        
+        // 2. 检索相关长期记忆，注入到 system prompt（对于 PlanExecuteAgent，这里不需要显式注入）
+        // 因为 PlanExecuteAgent 内部会创建新的 Agent 实例，它们会共享 memoryManager
+        
         if (shouldPlan(userInput)) {
-            System.out.println("🧠 检测到复杂任务，使用 Plan-and-Execute 模式");
+            System.out.println(" 检测到复杂任务，使用 Plan-and-Execute 模式");
             return runWithPlan(userInput);
         } else {
             System.out.println("⚡ 检测到简单任务，使用 ReAct 模式");
@@ -60,9 +70,7 @@ public class PlanExecuteAgent {
         }
     }
 
-    // 启发式判断是否需要规划
     private boolean shouldPlan(String input) {
-        // 包含多个动作关键词或长度超过50字符，需要规划
         int actionCount = 0;
         for (String keyword : ACTION_KEYWORDS) {
             if (input.contains(keyword)) actionCount++;
@@ -70,74 +78,61 @@ public class PlanExecuteAgent {
         return actionCount >= 3 || input.length() > 50;
     }
 
-    // ReAct 模式：简单任务直接执行
     private String runWithReAct(String userInput) {
         if (reactAgent != null) {
             return reactAgent.run(userInput);
         }
-        // 降级到 Plan-and-Execute
         return runWithPlan(userInput);
     }
 
-    // Plan-and-Execute 模式：复杂任务先规划再执行
     private String runWithPlan(String userInput) {
         try {
-            // 1. 创建执行计划
-            System.out.println("📋 正在制定执行计划...");
+            System.out.println(" 正在制定执行计划...");
             ExecutionPlan plan = planner.createPlan(userInput);
-
-            // 2. 显示计划
             plan.printStatus();
-
-            // 3. 执行计划（支持重新规划）
             ExecutionPlan result = executeWithReplan(plan);
-
-            // 4. 返回结果
+            
+            // 计划执行完成后，自动提取关键事实到长期记忆
+            memoryManager.extractAndStoreFacts();
+            
             return buildResult(result);
         } catch (IOException e) {
             return "❌ 规划失败: " + e.getMessage();
         }
     }
+
     private ExecutionPlan executeWithReplan(ExecutionPlan plan) throws IOException {
         int replanAttempts = 0;
 
         while (replanAttempts <= MAX_REPLAN_ATTEMPTS) {
             plan.markStarted();
 
-            // 按拓扑顺序执行每个任务
             for (String taskId : plan.getExecutionOrder()) {
                 Task task = plan.getTask(taskId);
                 if (task == null) continue;
 
-                // 跳过已完成或已跳过的任务
                 if (task.getStatus() == Task.TaskStatus.COMPLETED ||
                     task.getStatus() == Task.TaskStatus.SKIPPED) {
                     continue;
                 }
 
-                // 执行任务
                 boolean success = executeTask(task, plan);
-
-                // 更新计划状态
                 plan.printStatus();
 
                 if (!success) {
-                    // 任务失败
                     if (replanAttempts < MAX_REPLAN_ATTEMPTS) {
                         System.out.println("⚠️ 任务执行失败，尝试重新规划...");
                         replanAttempts++;
                         plan = planner.replan(plan, task.getError());
                         plan.printStatus();
-                        break;  // 重新开始执行新计划
+                        break;
                     } else {
-                        // 超过重新规划次数
                         plan.fail("任务 " + task.getId() + " 失败: " + task.getError());
                         return plan;
                     }
                 }
             }
 
-            // 检查是否所有任务都已完成
             if (plan.allTasksCompleted()) {
                 plan.markCompleted();
                 return plan;
@@ -148,71 +143,77 @@ public class PlanExecuteAgent {
         return plan;
     }
 
-    // 执行单个任务
     private boolean executeTask(Task task, ExecutionPlan plan) {
         task.markStarted();
         System.out.println("▶️ 执行任务: " + task.getDescription());
 
         try {
-            // 构建任务执行上下文
+            // 检索相关长期记忆，注入到任务上下文
+            String memoryContext = memoryManager.buildContextForQuery(task.getDescription(), 300);
             String context = buildTaskContext(task, plan);
-
+            
             List<Message> messages = new ArrayList<>();
-            messages.add(Message.system(EXECUTION_PROMPT));
+            // 如果有相关记忆，追加到 system prompt
+            if (!memoryContext.isEmpty()) {
+                messages.add(Message.system(EXECUTION_PROMPT + "\n" + memoryContext));
+            } else {
+                messages.add(Message.system(EXECUTION_PROMPT));
+            }
             messages.add(Message.user(context));
 
-            // LLM + 工具调用循环
             int iteration = 0;
             int totalPromptTokens = 0;
             int totalCompletionTokens = 0;
             
             while (iteration < MAX_TOOL_ITERATIONS) {
                 iteration++;
-
-                // 显示思考中状态
                 System.out.print(" 思考中...");
                 
                 ChatResponse response = llmClient.chat(messages, toolRegistry.getToolDefinitions());
-
-                // 清除思考中提示
                 System.out.println("\r\r");
                 
-                // 累加 Token 使用量
                 if (response.usage() != null) {
                     totalPromptTokens += response.usage().promptTokens();
                     totalCompletionTokens += response.usage().completionTokens();
+                    memoryManager.recordTokenUsage(
+                            response.usage().promptTokens(),
+                            response.usage().completionTokens());
                 }
 
                 if (response.hasToolCalls()) {
-                    // 记录助手消息
                     messages.add(Message.assistant(response.content(), response.toolCalls()));
 
-                    // 执行工具调用
                     for (ToolCall toolCall : response.toolCalls()) {
-                        // 输出调用的具体工具和参数
-                        System.out.println("🔧 调用工具: " + toolCall.function().name());
+                        System.out.println(" 调用工具: " + toolCall.function().name());
                         System.out.println("   参数: " + toolCall.function().arguments());
                         
                         String result = toolRegistry.executeTool(
                                 toolCall.function().name(),
                                 toolCall.function().arguments()
                         );
+                        // 记录工具结果到对话历史
                         messages.add(Message.tool(result, toolCall.id()));
+                        // 存储工具结果到记忆系统（自动检查压缩）
+                        memoryManager.addToolResult(toolCall.function().name(), result);
                     }
+                    continue;
                 } else {
-                    // 没有工具调用，任务完成
                     task.markCompleted(response.content());
                     System.out.println("✅ 任务完成: " + task.getDescription());
                     
-                    // 显示当前任务的 Token 总量
+                    // 存储助手回复到记忆系统（自动检查压缩）
+                    memoryManager.addAssistantMessage(
+                            "任务: " + task.getDescription() + "\n结果: " + response.content());
+                    
+                    // 记录 Token 使用量
+                    memoryManager.recordTokenUsage(totalPromptTokens, totalCompletionTokens);
+                    
                     System.out.println(" Token使用总量：输入=" + totalPromptTokens +
                             ", 输出=" + totalCompletionTokens);
-                    
                     return true;
                 }
             }
 
-            // 超过迭代次数
             task.markFailed("执行超过最大迭代次数");
             System.out.println("❌ 任务失败: " + task.getDescription());
             return false;
@@ -224,7 +225,6 @@ public class PlanExecuteAgent {
         }
     }
 
-    // 构建任务执行上下文
     private String buildTaskContext(Task task, ExecutionPlan plan) {
         StringBuilder sb = new StringBuilder();
         sb.append("请执行以下任务：\n\n");
@@ -232,7 +232,6 @@ public class PlanExecuteAgent {
         sb.append("任务描述: ").append(task.getDescription()).append("\n");
         sb.append("任务类型: ").append(task.getType()).append("\n\n");
 
-        // 附加上下文：已完成任务的结果
         if (!task.getDependencies().isEmpty()) {
             sb.append("前置任务结果：\n");
             for (String depId : task.getDependencies()) {
@@ -249,7 +248,6 @@ public class PlanExecuteAgent {
         return sb.toString();
     }
 
-    // 构建最终结果
     private String buildResult(ExecutionPlan plan) {
         StringBuilder sb = new StringBuilder();
         sb.append("========== 执行结果 ==========\n");
@@ -283,12 +281,52 @@ public class PlanExecuteAgent {
 
     private String getStatusIcon(Task.TaskStatus status) {
         switch (status) {
-            case PENDING: return "⏸️";
+            case PENDING: return "️";
             case RUNNING: return "▶️";
             case COMPLETED: return "✅";
             case FAILED: return "❌";
             case SKIPPED: return "⏭️";
             default: return "❓";
         }
+    }
+
+    /**
+     * 清空对话历史并提取事实到长期记忆
+     */
+    public void clearHistory() {
+        // 先提取关键事实到长期记忆
+        memoryManager.extractAndStoreFacts();
+        
+        // 清空内部 Agent 的历史
+        if (reactAgent != null) {
+            reactAgent.clearHistory();
+        }
+        
+        // 清空短期记忆
+        memoryManager.getConversationMemory().clear();
+    }
+
+    /**
+     * 清空对话历史（不提取事实，用于外部已提取的情况）
+     */
+    public void clearHistoryWithoutExtract() {
+        // 只清空内部 Agent 的历史和短期记忆
+        if (reactAgent != null) {
+            reactAgent.clearHistoryWithoutExtract();
+        }
+        
+        // 清空短期记忆
+        memoryManager.getConversationMemory().clear();
+    }
+
+    /**
+     * 手动保存事实到长期记忆
+     */
+    public void saveFact(String fact) {
+        memoryManager.getLongTermMemory().store(
+            new MemoryEntry(fact, MemoryEntry.MemoryType.FACT, 
+                java.util.Map.of("source", "manual"))
+        );
+        System.out.println("✅ 已保存事实到长期记忆: " + fact);
     }
 }

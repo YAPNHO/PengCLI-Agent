@@ -18,8 +18,11 @@ import java.util.concurrent.TimeUnit;
 public class GLMClient {
     private static final String API_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
     private static final String MODEL = "glm-4.7";
+    private static final long MIN_REQUEST_INTERVAL_MS = 2000; // 最小请求间隔 2 秒
+    
     private final String apiKey;
     private final OkHttpClient httpClient;
+    private long lastRequestTime = 0;
 
     public GLMClient(String apiKey, OkHttpClient httpClient) {
         this.apiKey = apiKey;
@@ -37,8 +40,31 @@ public class GLMClient {
 
     private final ObjectMapper mapper = new ObjectMapper(); // 创建 JSON 映射器
 
+    /**
+     * 强制执行速率限制
+     */
+    private void enforceRateLimit() {
+        long now = System.currentTimeMillis();
+        long timeSinceLastRequest = now - lastRequestTime;
+        
+        if (timeSinceLastRequest < MIN_REQUEST_INTERVAL_MS) {
+            long waitTime = MIN_REQUEST_INTERVAL_MS - timeSinceLastRequest;
+            try {
+                System.out.println("⏳ 等待 " + waitTime + "ms 以避免 API 限流...");
+                Thread.sleep(waitTime);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        
+        lastRequestTime = System.currentTimeMillis();
+    }
+
        public ChatResponse chat(List<Message> messages, List<com.hebut.tool.Tool> tools)
             throws IOException {
+        // 速率限制：确保请求间隔
+        enforceRateLimit();
+        
         // 构建请求体
         ObjectNode requestBody = mapper.createObjectNode(); // 创建 JSON 对象
         requestBody.put("model", MODEL);

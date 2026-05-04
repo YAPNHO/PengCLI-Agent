@@ -37,14 +37,71 @@ public class LongTermMemory implements Memory {
 
     @Override
     public void store(MemoryEntry entry) {
-        // 去重检查：内容完全相同则跳过
-        boolean exists = entries.values().stream()
-                .anyMatch(e -> e.getContent().equals(entry.getContent()));
-        if (exists) return;
+        // 去重检查：内容完全相同或高度相似则跳过
+        if (isDuplicate(entry)) {
+            System.out.println("⚠️ [去重] 跳过重复记忆: " + entry.getContent());
+            return;
+        }
 
         entries.put(entry.getId(), entry);
         tokenCounter.addAndGet(entry.getTokenCount());
         saveToDisk();  // 每次存完都持久化
+    }
+
+    /**
+     * 检查是否为重复记忆
+     * 策略：
+     * 1. 内容完全相同 -> 重复
+     * 2. 核心关键词重叠度 > 80% -> 重复
+     */
+    private boolean isDuplicate(MemoryEntry newEntry) {
+        String newContent = newEntry.getContent();
+        
+        for (MemoryEntry existing : entries.values()) {
+            String existingContent = existing.getContent();
+            
+            // 1. 完全相同
+            if (existingContent.equals(newContent)) {
+                return true;
+            }
+            
+            // 2. 检查关键词重叠度
+            if (isSemanticallySimilar(newContent, existingContent)) {
+                return true;
+            }
+        }
+        
+        return false;
+    }
+
+    /**
+     * 检查两个内容是否语义相似（基于关键词重叠）
+     */
+    private boolean isSemanticallySimilar(String content1, String content2) {
+        Set<String> tokens1 = tokenize(content1);
+        Set<String> tokens2 = tokenize(content2);
+        
+        if (tokens1.isEmpty() || tokens2.isEmpty()) {
+            return false;
+        }
+        
+        // 计算交集
+        Set<String> intersection = new HashSet<>(tokens1);
+        intersection.retainAll(tokens2);
+        
+        // 计算并集
+        Set<String> union = new HashSet<>(tokens1);
+        union.addAll(tokens2);
+        
+        if (union.isEmpty()) {
+            return false;
+        }
+        
+        // Jaccard 相似度
+        double similarity = (double) intersection.size() / union.size();
+        
+        // 如果相似度 > 0.6，认为是重复
+        return similarity > 0.6;
     }
 
     @Override
@@ -115,13 +172,16 @@ public class LongTermMemory implements Memory {
      */
     private void saveToDisk() {
         try {
+            System.out.println("💾 [DEBUG] 准备保存长期记忆到: " + storagePath.toAbsolutePath());
             Files.createDirectories(storagePath.getParent());
             Map<String, Object> data = new HashMap<>();
             data.put("entries", entries);
             data.put("totalTokens", tokenCounter.get());
             mapper.writeValue(storagePath.toFile(), data);
+            System.out.println("✅ [DEBUG] 成功保存 " + entries.size() + " 条记忆到: " + storagePath.toAbsolutePath());
         } catch (IOException e) {
-            System.err.println("Failed to save long-term memory: " + e.getMessage());
+            System.err.println("❌ Failed to save long-term memory: " + e.getMessage());
+            e.printStackTrace();
         }
     }
 
@@ -139,20 +199,53 @@ public class LongTermMemory implements Memory {
             
             for (Map.Entry<String, Map<String, Object>> entry : rawEntries.entrySet()) {
                 Map<String, Object> raw = entry.getValue();
+                
+                // 处理 timestamp，兼容数字和字符串两种格式
+                Instant timestamp;
+                Object tsObj = raw.get("timestamp");
+                if (tsObj instanceof Number) {
+                    // 如果是数字类型（时间戳秒数）
+                    double epochSeconds = ((Number) tsObj).doubleValue();
+                    timestamp = Instant.ofEpochSecond((long) epochSeconds, 
+                        (long) ((epochSeconds - (long) epochSeconds) * 1_000_000_000));
+                } else if (tsObj instanceof String) {
+                    // 如果是字符串类型（ISO-8601格式）
+                    timestamp = Instant.parse((String) tsObj);
+                } else {
+                    // 默认使用当前时间
+                    timestamp = Instant.now();
+                }
+                
+                // 处理 tokenCount，兼容 Integer 和 Double
+                int tokenCount;
+                Object tcObj = raw.get("tokenCount");
+                if (tcObj instanceof Number) {
+                    tokenCount = ((Number) tcObj).intValue();
+                } else {
+                    tokenCount = 0;
+                }
+                
                 MemoryEntry memEntry = new MemoryEntry(
                         entry.getKey(),
                         (String) raw.get("content"),
                         MemoryEntry.MemoryType.valueOf((String) raw.get("type")),
-                        Instant.parse((String) raw.get("timestamp")),
+                        timestamp,
                         (Map<String, String>) raw.get("metadata"),
-                        (Integer) raw.get("tokenCount")
+                        tokenCount
                 );
                 entries.put(entry.getKey(), memEntry);
             }
             
-            tokenCounter.set((Integer) data.getOrDefault("totalTokens", 0));
+            // 处理 totalTokens，兼容 Integer 和 Double
+            Object totalTokensObj = data.getOrDefault("totalTokens", 0);
+            if (totalTokensObj instanceof Number) {
+                tokenCounter.set(((Number) totalTokensObj).intValue());
+            } else {
+                tokenCounter.set(0);
+            }
         } catch (IOException e) {
             System.err.println("Failed to load long-term memory: " + e.getMessage());
+            e.printStackTrace();
         }
     }
 

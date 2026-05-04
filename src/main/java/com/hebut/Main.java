@@ -2,11 +2,15 @@ package com.hebut;
 
 import com.hebut.agent.Agent;
 import com.hebut.agent.PlanExecuteAgent;
+import com.hebut.llm.GLMClient;
+import com.hebut.memory.MemoryEntry;
+import com.hebut.memory.MemoryManager;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
+import java.util.List;
 import java.util.Scanner;
 
 public class Main {
@@ -21,12 +25,14 @@ public class Main {
         }
 
         // 创建 Agent
-        Agent agent = new Agent(apiKey);
-        PlanExecuteAgent planAgent = new PlanExecuteAgent(apiKey);
+        GLMClient llmClient = new GLMClient(apiKey);
+        MemoryManager memoryManager = new MemoryManager(llmClient);
+        Agent agent = new Agent(llmClient, memoryManager);
+        PlanExecuteAgent planAgent = new PlanExecuteAgent(llmClient, memoryManager);
 
         // 交互式循环
         Scanner scanner = new Scanner(System.in);
-        System.out.println("💡 提示: 输入 '/plan' 进入规划模式, 'clear' 清空历史, 'exit' 退出\n");
+        System.out.println("💡 提示: 输入 '/plan' 进入规划模式, '/memory' 查看记忆状态, '/save 事实内容' 保存事实, 'clear' 清空历史, 'exit' 退出\n");
 
         while (true) {
             System.out.print("👤 你: ");
@@ -34,11 +40,52 @@ public class Main {
 
             if (input.isEmpty()) continue;
             if (input.equalsIgnoreCase("exit")) break;
-            if (input.equalsIgnoreCase("clear")) {
-                agent.clearHistory();
-                System.out.println("🗑️ 历史已清空\n");
+            if (input.equalsIgnoreCase("clear") || input.equalsIgnoreCase("/clear")) {
+                System.out.println("\n🔍 [DEBUG] 开始执行 /clear 命令...");
+                System.out.println("🔍 [DEBUG] 当前 conversationMemory 条目数: " + 
+                    memoryManager.getConversationMemory().getAllEntries().size());
+                System.out.println("🔍 [DEBUG] 当前长期记忆条目数: " + 
+                    memoryManager.getLongTermMemory().getAllEntries().size());
+                
+                // 先提取关键事实到长期记忆（只提取一次）
+                List<String> facts = memoryManager.extractAndStoreFacts();
+                System.out.println("🔍 [DEBUG] 提取到的事实数量: " + facts.size());
+                
+                // 再清空两个 Agent 的历史
+                agent.clearHistoryWithoutExtract();
+                planAgent.clearHistoryWithoutExtract();
+                
+                System.out.println("🔍 [DEBUG] 清空后长期记忆条目数: " + 
+                    memoryManager.getLongTermMemory().getAllEntries().size());
+                System.out.println("🗑️ 历史已清空（关键事实已保存到长期记忆）\n");
                 continue;
             }
+            if (input.equalsIgnoreCase("/memory")) {
+                System.out.println("\n" + memoryManager.getStatusReport() + "\n");
+                continue;
+            }
+            if (input.startsWith("/save ")) {
+                String fact = input.substring(6).trim();
+                if (!fact.isEmpty()) {
+                    agent.saveFact(fact);
+                    planAgent.saveFact(fact);
+                } else {
+                    System.out.println("❌ 请提供要保存的事实内容\n");
+                }
+                continue;
+            }
+//            if (input.equalsIgnoreCase("/test-save")) {
+//                // 测试直接保存到长期记忆
+//                String testFact = "这是一个测试事实：我喜欢用Java编程";
+//                System.out.println("🧪 测试保存事实: " + testFact);
+//                memoryManager.getLongTermMemory().store(
+//                    new com.hebut.memory.MemoryEntry(testFact,
+//                        com.hebut.memory.MemoryEntry.MemoryType.FACT,
+//                        java.util.Map.of("source", "test"))
+//                );
+//                System.out.println("✅ 测试保存完成，请检查 .paicli/memory/long_term_memory.json 文件\n");
+//                continue;
+//            }
 
             // 运行 Agent
             String response;
